@@ -105,6 +105,35 @@ static struct led_rgb hue_to_rgb(uint16_t hue, uint8_t val) {
     default: return make_rgb(val, 0, down);
     }
 }
+
+// HSV -> RGB: blends the pure hue toward white as saturation drops (sat 0 = white).
+static struct led_rgb hsv_to_rgb(uint16_t hue, uint8_t sat, uint8_t val) {
+    struct led_rgb c = hue_to_rgb(hue, val);
+    uint16_t white = (uint16_t)val * (255 - sat);
+    return make_rgb((uint8_t)(((uint16_t)c.r * sat + white) / 255),
+                    (uint8_t)(((uint16_t)c.g * sat + white) / 255),
+                    (uint8_t)(((uint16_t)c.b * sat + white) / 255));
+}
+
+// Saturation for a given time/wing: smoothstep'd triangle wave between SAT_MIN and 255.
+// Smoothstep makes it linger at both ends, so there are real "near white" and "vivid" moments.
+static uint8_t rainbow_saturation(int64_t now, size_t wing) {
+#if CONFIG_BUTTERFLY_USB_RAINBOW_SAT_PERIOD_MS > 0
+    const int64_t period = CONFIG_BUTTERFLY_USB_RAINBOW_SAT_PERIOD_MS;
+    int64_t t = (now + (int64_t)wing * period * CONFIG_BUTTERFLY_USB_RAINBOW_SAT_WING_OFFSET / 100) % period;
+    uint32_t x = (uint32_t)((t * 2000) / period);   // 0..2000
+    if (x > 1000) {
+        x = 2000 - x;                                // triangle 0..1000..0
+    }
+    uint32_t s = (x * x * (3000 - 2 * x)) / 1000000; // smoothstep, 0..1000
+    uint32_t min = CONFIG_BUTTERFLY_USB_RAINBOW_SAT_MIN;
+    return (uint8_t)(min + ((255 - min) * s) / 1000);
+#else
+    ARG_UNUSED(now);
+    ARG_UNUSED(wing);
+    return 255;
+#endif
+}
 #endif
 
 static void update_leds(struct led_rgb *pixels) {
@@ -322,11 +351,14 @@ static void butterfly_work_handler(struct k_work *work) {
 
 #if defined(CONFIG_BUTTERFLY_USB_COLOR_RAINBOW)
         // Rainbow rotation: hue advances with uptime, each wing offset around the color wheel.
-        uint16_t base_hue = (uint16_t)(((k_uptime_get() % CONFIG_BUTTERFLY_USB_RAINBOW_PERIOD_MS) * 360) /
+        // Saturation drifts independently so colors range from vivid to pastel to near white.
+        int64_t now = k_uptime_get();
+        uint16_t base_hue = (uint16_t)(((now % CONFIG_BUTTERFLY_USB_RAINBOW_PERIOD_MS) * 360) /
                                        CONFIG_BUTTERFLY_USB_RAINBOW_PERIOD_MS);
         for (size_t i = 0; i < BUTTERFLY_NUM_LEDS; i++) {
             pixels[i] = (brt > 0)
-                ? hue_to_rgb(base_hue + (uint16_t)(i * CONFIG_BUTTERFLY_USB_RAINBOW_WING_OFFSET), brt)
+                ? hsv_to_rgb(base_hue + (uint16_t)(i * CONFIG_BUTTERFLY_USB_RAINBOW_WING_OFFSET),
+                             rainbow_saturation(now, i), brt)
                 : make_rgb(0, 0, 0);
         }
         update_leds(pixels);

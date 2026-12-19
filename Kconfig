@@ -88,6 +88,27 @@ config BUTTERFLY_USB_RAINBOW_WING_OFFSET
 	help
 	  90 spreads the 4 wings evenly around the color wheel so colors chase around the logo.
 
+config BUTTERFLY_USB_RAINBOW_SAT_PERIOD_MS
+	int "Saturation drift cycle duration (milliseconds, 0 = always fully saturated)"
+	default 11000
+	range 0 120000
+	help
+	  Saturation slowly breathes between SAT_MIN (pastel / near white) and full
+	  vivid color. Use a period that is not a multiple of the hue period so the
+	  hue/saturation combinations keep changing instead of repeating.
+
+config BUTTERFLY_USB_RAINBOW_SAT_MIN
+	int "Minimum saturation (0 = pure white, 255 = always vivid)"
+	default 0
+	range 0 255
+
+config BUTTERFLY_USB_RAINBOW_SAT_WING_OFFSET
+	int "Saturation phase offset between adjacent wings (percent of cycle)"
+	default 25
+	range 0 99
+	help
+	  Non-zero values make some wings pastel/white while others are vivid.
+
 config BUTTERFLY_USB_RAINBOW_FRAME_MS
 	int "Rainbow animation frame interval (milliseconds)"
 	default 50
