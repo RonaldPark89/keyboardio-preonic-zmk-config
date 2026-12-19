@@ -2907,6 +2907,10 @@
       { beh: BEH_PREONIC_FN, p1: 0x21, name: "CLICKY", cat: "preonic", desc: "Toggle Audio Clicky" },
       { beh: BEH_PREONIC_FN, p1: 0x30, name: "BATT LED", cat: "preonic", desc: "Show Butterfly Battery Gauge" },
       { beh: BEH_PREONIC_FN, p1: 0x31, name: "BATT %", cat: "preonic", desc: "Type Battery Percentage" },
+      { beh: BEH_PREONIC_FN, p1: 0x40, name: "LED -", cat: "preonic", desc: "Butterfly LED Brightness Down" },
+      { beh: BEH_PREONIC_FN, p1: 0x41, name: "LED +", cat: "preonic", desc: "Butterfly LED Brightness Up" },
+      { beh: BEH_PREONIC_FN, p1: 0x42, name: "RAINBOW", cat: "preonic", desc: "Toggle USB Pure Rainbow LED" },
+      { beh: BEH_PREONIC_FN, p1: 0x43, name: "RANDOM", cat: "preonic", desc: "Toggle USB Random Color LED" },
     ];
 
     // Helper to find keycode definition (handles 32-bit ZMK encoded, modifiers, 8-bit fallback)
@@ -3040,7 +3044,11 @@
           0x20: { primary: "SOUND", sub: "Master" },
           0x21: { primary: "CLICKY", sub: "Audio" },
           0x30: { primary: "BATT LED", sub: "Gauge" },
-          0x31: { primary: "BATT %", sub: "Type" }
+          0x31: { primary: "BATT %", sub: "Type" },
+          0x40: { primary: "LED -", sub: "Bright" },
+          0x41: { primary: "LED +", sub: "Bright" },
+          0x42: { primary: "RAINBOW", sub: "USB LED" },
+          0x43: { primary: "RANDOM", sub: "USB LED" }
         };
         return fnMap[p1] || { primary: `FN 0x${p1.toString(16)}`, sub: "&preonic_fn" };
       }

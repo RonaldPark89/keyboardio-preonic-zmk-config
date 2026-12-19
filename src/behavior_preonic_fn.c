@@ -67,6 +67,18 @@ static int on_keymap_binding_pressed(struct zmk_behavior_binding *binding,
     case PREONIC_FN_BATT_TYPE:
         preonic_type_battery_status();
         break;
+    case PREONIC_FN_LED_BRT_DN:
+        butterfly_brightness_step(-1);
+        break;
+    case PREONIC_FN_LED_BRT_UP:
+        butterfly_brightness_step(+1);
+        break;
+    case PREONIC_FN_LED_RAINBOW:
+        butterfly_toggle_usb_rainbow();
+        break;
+    case PREONIC_FN_LED_RANDOM:
+        butterfly_toggle_usb_random();
+        break;
     default:
         LOG_WRN("Unknown preonic_fn action: 0x%x", binding->param1);
         return ZMK_BEHAVIOR_OPAQUE;

@@ -16,7 +16,9 @@ config BUTTERFLY_BRIGHTNESS
 	default 120
 	range 1 255
 	help
-	  Brightness when a wing LED is actively indicating or blinking.
+	  Default brightness when a wing LED is actively indicating or blinking.
+	  Adjustable at runtime with Fn + , (dimmer) / Fn + . (brighter); the
+	  adjusted value is saved to Flash and overrides this default.
 
 config BUTTERFLY_DIM_BRIGHTNESS
 	int "Dimmed LED brightness (0-255)"

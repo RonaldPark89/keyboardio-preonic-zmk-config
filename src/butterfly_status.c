@@ -9,6 +9,11 @@
 #include <zephyr/drivers/led_strip.h>
 #include <zephyr/init.h>
 #include <zephyr/logging/log.h>
+#include <zephyr/sys/util.h>
+#include <zephyr/random/random.h>
+#if IS_ENABLED(CONFIG_SETTINGS)
+#include <zephyr/settings/settings.h>
+#endif
 
 #if defined(CONFIG_SOC_FAMILY_NRF) || defined(NRF52840_XXAA) || defined(NRF_POWER)
 #include <helpers/nrfx_reset_reason.h>
@@ -83,6 +88,91 @@ static bool pw_success_anim = false;
 static int64_t pw_success_end_time = 0;
 static uint8_t studio_unlock_step = 0;
 
+// ---- Runtime brightness (Fn + , / Fn + .) ----
+// Perceptually spaced steps (eyes are roughly logarithmic, so low end is finer).
+static const uint8_t brightness_steps[] = {10, 20, 35, 50, 70, 95, 120, 150, 185, 220, 255};
+#define BRIGHTNESS_STEP_COUNT ARRAY_SIZE(brightness_steps)
+#define BRIGHTNESS_SAVE_DELAY_MS 2000
+
+static uint8_t brightness_idx = 0;
+static struct k_work_delayable brightness_save_work;
+
+// ---- USB LED animation style (Fn + M / Fn + N) ----
+// Pressing the key of the style that is already active returns to the default (PASTEL).
+enum usb_led_style {
+    USB_LED_STYLE_PASTEL = 0,  // rainbow + saturation drift (vivid <-> pastel <-> near white)
+    USB_LED_STYLE_RAINBOW = 1, // pure, fully saturated rainbow rotation (Fn + M)
+    USB_LED_STYLE_RANDOM = 2,  // each wing fades to random colors independently (Fn + N)
+    USB_LED_STYLE_COUNT,
+};
+static uint8_t usb_led_style = USB_LED_STYLE_PASTEL;
+
+static uint8_t nearest_brightness_idx(uint8_t value) {
+    uint8_t best = 0;
+    int best_diff = 256;
+    for (uint8_t i = 0; i < BRIGHTNESS_STEP_COUNT; i++) {
+        int diff = (int)brightness_steps[i] - (int)value;
+        if (diff < 0) {
+            diff = -diff;
+        }
+        if (diff < best_diff) {
+            best_diff = diff;
+            best = i;
+        }
+    }
+    return best;
+}
+
+static inline uint8_t active_brt(void) {
+    return brightness_steps[brightness_idx];
+}
+
+// Dimmed level never exceeds the active level (otherwise "dimming" would brighten at low settings).
+static inline uint8_t dim_brt(void) {
+    uint8_t dim = (uint8_t)CONFIG_BUTTERFLY_DIM_BRIGHTNESS;
+    uint8_t act = active_brt();
+    return dim < act ? dim : act;
+}
+
+#if IS_ENABLED(CONFIG_SETTINGS)
+static int butterfly_settings_set(const char *name, size_t len, settings_read_cb read_cb, void *cb_arg) {
+    const char *next;
+    if (settings_name_steq(name, "brt", &next) && !next) {
+        uint8_t val = 0;
+        if (len == sizeof(val) && read_cb(cb_arg, &val, len) == sizeof(val)) {
+            brightness_idx = nearest_brightness_idx(val);
+            LOG_INF("Loaded butterfly brightness from Flash: %d", active_brt());
+        }
+        return 0;
+    }
+    if (settings_name_steq(name, "usbstyle", &next) && !next) {
+        uint8_t val = 0;
+        if (len == sizeof(val) && read_cb(cb_arg, &val, len) == sizeof(val) &&
+            val < USB_LED_STYLE_COUNT) {
+            usb_led_style = val;
+            LOG_INF("Loaded USB LED style from Flash: %d", usb_led_style);
+        }
+        return 0;
+    }
+    return -ENOENT;
+}
+
+static struct settings_handler butterfly_settings_conf = {
+    .name = "butterfly",
+    .h_set = butterfly_settings_set,
+};
+#endif
+
+static void brightness_save_work_handler(struct k_work *work) {
+    ARG_UNUSED(work);
+#if IS_ENABLED(CONFIG_SETTINGS)
+    uint8_t val = active_brt();
+    settings_save_one("butterfly/brt", &val, sizeof(val));
+    settings_save_one("butterfly/usbstyle", &usb_led_style, sizeof(usb_led_style));
+    LOG_INF("Saved butterfly LED settings to Flash: brt=%d style=%d", val, usb_led_style);
+#endif
+}
+
 static inline struct led_rgb make_rgb(uint8_t r, uint8_t g, uint8_t b) {
     return (struct led_rgb){ .r = r, .g = g, .b = b };
 }
@@ -133,6 +223,64 @@ static uint8_t rainbow_saturation(int64_t now, size_t wing) {
     ARG_UNUSED(wing);
     return 255;
 #endif
+}
+
+// ---- Random style: each wing fades to a random color, holds, then picks a new one ----
+#define RANDOM_FADE_MIN_MS 1200
+#define RANDOM_FADE_RAND_MS 1800 // fade = 1200..3000ms
+#define RANDOM_HOLD_MIN_MS 300
+#define RANDOM_HOLD_RAND_MS 1700 // hold = 300..2000ms
+
+struct random_wing {
+    struct led_rgb from; // stored at full scale (val 255); brightness applied on output
+    struct led_rgb to;
+    int64_t start;
+    uint16_t fade_ms;
+    uint16_t hold_ms;
+};
+static struct random_wing random_wings[BUTTERFLY_NUM_LEDS];
+static bool random_wings_ready = false;
+
+static struct led_rgb random_color(void) {
+    uint32_t r = sys_rand32_get();
+    uint16_t hue = (uint16_t)(r % 360);
+    // ~25%: pastel / near white, otherwise rich color.
+    uint8_t sat = ((r >> 16) & 0x3) == 0 ? (uint8_t)((r >> 18) % 90)
+                                         : (uint8_t)(150 + ((r >> 18) % 106));
+    return hsv_to_rgb(hue, sat, 255);
+}
+
+static void random_wing_next(struct random_wing *w, int64_t now) {
+    uint32_t r = sys_rand32_get();
+    w->from = w->to;
+    w->to = random_color();
+    w->start = now;
+    w->fade_ms = RANDOM_FADE_MIN_MS + (uint16_t)(r % RANDOM_FADE_RAND_MS);
+    w->hold_ms = RANDOM_HOLD_MIN_MS + (uint16_t)((r >> 16) % RANDOM_HOLD_RAND_MS);
+}
+
+static inline uint8_t lerp8(uint8_t a, uint8_t b, uint32_t t /* 0..1000 */) {
+    return (uint8_t)(((uint32_t)a * (1000 - t) + (uint32_t)b * t) / 1000);
+}
+
+static struct led_rgb random_wing_color(size_t i, int64_t now, uint8_t brt) {
+    struct random_wing *w = &random_wings[i];
+    if (!random_wings_ready) {
+        w->to = random_color();
+        random_wing_next(w, now);
+        // Stagger wings so they don't all change in sync.
+        w->start = now - (int64_t)(sys_rand32_get() % w->fade_ms);
+    }
+    int64_t elapsed = now - w->start;
+    if (elapsed >= (int64_t)w->fade_ms + w->hold_ms) {
+        random_wing_next(w, now);
+        elapsed = 0;
+    }
+    uint32_t t = elapsed >= w->fade_ms ? 1000 : (uint32_t)((elapsed * 1000) / w->fade_ms);
+    t = (t * t * (3000 - 2 * t)) / 1000000; // smoothstep easing
+    return make_rgb((uint8_t)(((uint16_t)lerp8(w->from.r, w->to.r, t) * brt) / 255),
+                    (uint8_t)(((uint16_t)lerp8(w->from.g, w->to.g, t) * brt) / 255),
+                    (uint8_t)(((uint16_t)lerp8(w->from.b, w->to.b, t) * brt) / 255));
 }
 #endif
 
@@ -189,7 +337,7 @@ static void butterfly_work_handler(struct k_work *work) {
             }
             uint32_t bell = (uint32_t)((4 * x * (1000 - x)) / 1000);
             uint32_t eased = (bell * bell) / 1000;
-            uint8_t peak = (uint8_t)CONFIG_BUTTERFLY_BRIGHTNESS;
+            uint8_t peak = active_brt();
             uint8_t brt = (uint8_t)(((uint32_t)peak * eased) / 1000);
             uint8_t r = brt;
             uint8_t g = (uint8_t)(((uint16_t)brt * 35 + 50) / 100);
@@ -215,7 +363,7 @@ static void butterfly_work_handler(struct k_work *work) {
             current_macro_mode = BUTTERFLY_MACRO_IDLE;
             state_change_time = k_uptime_get();
         } else {
-            uint8_t brt = (uint8_t)CONFIG_BUTTERFLY_BRIGHTNESS;
+            uint8_t brt = active_brt();
             struct led_rgb pixels[BUTTERFLY_NUM_LEDS];
             for (size_t i = 0; i < BUTTERFLY_NUM_LEDS; i++) {
                 if (current_macro_mode == BUTTERFLY_MACRO_PLAY_1) {
@@ -236,8 +384,8 @@ static void butterfly_work_handler(struct k_work *work) {
     if (current_macro_mode == BUTTERFLY_MACRO_REC_1 || current_macro_mode == BUTTERFLY_MACRO_REC_2 || current_macro_mode == BUTTERFLY_MACRO_REC_3) {
         int64_t elapsed = (k_uptime_get() - macro_anim_start_time) % 1400;
         uint32_t phase = (elapsed < 700) ? (uint32_t)elapsed : (uint32_t)(1400 - elapsed);
-        uint8_t max_b = (uint8_t)CONFIG_BUTTERFLY_BRIGHTNESS;
-        uint8_t min_b = 20;
+        uint8_t max_b = active_brt();
+        uint8_t min_b = (max_b >= 40) ? 20 : (uint8_t)(max_b / 2);
         uint8_t brt = min_b + (uint8_t)(((uint32_t)(max_b - min_b) * phase) / 700);
 
         struct led_rgb pixels[BUTTERFLY_NUM_LEDS];
@@ -260,7 +408,7 @@ static void butterfly_work_handler(struct k_work *work) {
             pw_success_anim = false;
             state_change_time = k_uptime_get();
         } else {
-            uint8_t brt = (uint8_t)CONFIG_BUTTERFLY_BRIGHTNESS;
+            uint8_t brt = active_brt();
             struct led_rgb pixels[BUTTERFLY_NUM_LEDS];
             for (size_t i = 0; i < BUTTERFLY_NUM_LEDS; i++) {
                 pixels[i] = make_rgb(brt, (uint8_t)(((uint16_t)brt * 85) / 100), 0);
@@ -277,7 +425,7 @@ static void butterfly_work_handler(struct k_work *work) {
             pw_gauge_wings = 0;
             state_change_time = k_uptime_get();
         } else {
-            uint8_t brt = (uint8_t)CONFIG_BUTTERFLY_BRIGHTNESS;
+            uint8_t brt = active_brt();
             struct led_rgb pixels[BUTTERFLY_NUM_LEDS];
             for (size_t i = 0; i < BUTTERFLY_NUM_LEDS; i++) {
                 pixels[i] = make_rgb(0, 0, 0);
@@ -294,7 +442,7 @@ static void butterfly_work_handler(struct k_work *work) {
 
     if (is_battery_gauge) {
         uint8_t soc = zmk_battery_state_of_charge();
-        uint8_t brt = (uint8_t)CONFIG_BUTTERFLY_BRIGHTNESS;
+        uint8_t brt = active_brt();
         struct led_rgb pixels[BUTTERFLY_NUM_LEDS];
         for (size_t i = 0; i < BUTTERFLY_NUM_LEDS; i++) {
             pixels[i] = make_rgb(0, 0, 0);
@@ -347,19 +495,31 @@ static void butterfly_work_handler(struct k_work *work) {
 #if IS_ENABLED(CONFIG_ZMK_USB)
         int64_t elapsed = k_uptime_get() - state_change_time;
         bool is_dimmed = (CONFIG_BUTTERFLY_TIMEOUT_MS > 0 && elapsed >= CONFIG_BUTTERFLY_TIMEOUT_MS);
-        uint8_t brt = is_dimmed ? (uint8_t)CONFIG_BUTTERFLY_DIM_BRIGHTNESS : (uint8_t)CONFIG_BUTTERFLY_BRIGHTNESS;
+        uint8_t brt = is_dimmed ? dim_brt() : active_brt();
 
 #if defined(CONFIG_BUTTERFLY_USB_COLOR_RAINBOW)
         // Rainbow rotation: hue advances with uptime, each wing offset around the color wheel.
         // Saturation drifts independently so colors range from vivid to pastel to near white.
+        // USB is bus-powered: skip the dim timeout and hold a constant brightness.
+        ARG_UNUSED(is_dimmed);
+        brt = active_brt();
         int64_t now = k_uptime_get();
         uint16_t base_hue = (uint16_t)(((now % CONFIG_BUTTERFLY_USB_RAINBOW_PERIOD_MS) * 360) /
                                        CONFIG_BUTTERFLY_USB_RAINBOW_PERIOD_MS);
         for (size_t i = 0; i < BUTTERFLY_NUM_LEDS; i++) {
-            pixels[i] = (brt > 0)
-                ? hsv_to_rgb(base_hue + (uint16_t)(i * CONFIG_BUTTERFLY_USB_RAINBOW_WING_OFFSET),
-                             rainbow_saturation(now, i), brt)
-                : make_rgb(0, 0, 0);
+            uint16_t hue = base_hue + (uint16_t)(i * CONFIG_BUTTERFLY_USB_RAINBOW_WING_OFFSET);
+            if (brt == 0) {
+                pixels[i] = make_rgb(0, 0, 0);
+            } else if (usb_led_style == USB_LED_STYLE_RANDOM) {
+                pixels[i] = random_wing_color(i, now, brt);
+            } else if (usb_led_style == USB_LED_STYLE_RAINBOW) {
+                pixels[i] = hsv_to_rgb(hue, 255, brt); // original pure rainbow
+            } else {
+                pixels[i] = hsv_to_rgb(hue, rainbow_saturation(now, i), brt);
+            }
+        }
+        if (usb_led_style == USB_LED_STYLE_RANDOM) {
+            random_wings_ready = true;
         }
         update_leds(pixels);
         if (brt > 0) {
@@ -402,7 +562,7 @@ static void butterfly_work_handler(struct k_work *work) {
     if (zmk_ble_active_profile_is_connected()) {
         int64_t elapsed = k_uptime_get() - state_change_time;
         bool is_dimmed = (CONFIG_BUTTERFLY_TIMEOUT_MS > 0 && elapsed >= CONFIG_BUTTERFLY_TIMEOUT_MS);
-        uint8_t brt = is_dimmed ? (uint8_t)CONFIG_BUTTERFLY_DIM_BRIGHTNESS : (uint8_t)CONFIG_BUTTERFLY_BRIGHTNESS;
+        uint8_t brt = is_dimmed ? dim_brt() : active_brt();
 
         if (brt > 0) {
             uint8_t green_comp = (uint8_t)(((uint16_t)brt * 40) / 100);
@@ -419,7 +579,7 @@ static void butterfly_work_handler(struct k_work *work) {
     } else {
         blink_state = !blink_state;
         if (blink_state) {
-            uint8_t brt = (uint8_t)CONFIG_BUTTERFLY_BRIGHTNESS;
+            uint8_t brt = active_brt();
             uint8_t green_comp = (uint8_t)(((uint16_t)brt * 70) / 100);
             pixels[prof] = make_rgb(0, green_comp, brt);
         } else {
@@ -497,6 +657,53 @@ void butterfly_show_password_success(void) {
     pw_success_end_time = k_uptime_get() + 200;
     boot_anim_done = true;
     k_work_reschedule(&butterfly_work, K_NO_WAIT);
+}
+
+static void butterfly_toggle_usb_style(uint8_t style) {
+    if (style >= USB_LED_STYLE_COUNT) {
+        return;
+    }
+    // Same key again -> back to the default pastel drift.
+    usb_led_style = (usb_led_style == style) ? USB_LED_STYLE_PASTEL : style;
+#if defined(CONFIG_BUTTERFLY_USB_COLOR_RAINBOW)
+    random_wings_ready = false; // fresh random colors each time the style is entered
+#endif
+    LOG_INF("USB LED style -> %d", usb_led_style);
+    k_work_reschedule(&brightness_save_work, K_MSEC(BRIGHTNESS_SAVE_DELAY_MS));
+    boot_anim_done = true;
+    butterfly_status_refresh();
+}
+
+void butterfly_toggle_usb_rainbow(void) {
+    butterfly_toggle_usb_style(USB_LED_STYLE_RAINBOW);
+}
+
+void butterfly_toggle_usb_random(void) {
+    butterfly_toggle_usb_style(USB_LED_STYLE_RANDOM);
+}
+
+void butterfly_brightness_step(int direction) {
+    uint8_t old_idx = brightness_idx;
+    if (direction > 0 && brightness_idx + 1 < BRIGHTNESS_STEP_COUNT) {
+        brightness_idx++;
+    } else if (direction < 0 && brightness_idx > 0) {
+        brightness_idx--;
+    }
+
+    if (brightness_idx == old_idx) {
+        // Already at min/max: short beep so it's clear nothing more will change.
+#if IS_ENABLED(CONFIG_KEYBOARDIO_PREONIC_SOUND)
+        preonic_sound_play_tone(800, 40);
+#endif
+    } else {
+        LOG_INF("Butterfly brightness -> %d", active_brt());
+        // Debounced Flash write: repeated taps only save once.
+        k_work_reschedule(&brightness_save_work, K_MSEC(BRIGHTNESS_SAVE_DELAY_MS));
+    }
+
+    // Show the new level at full (undimmed) brightness right away.
+    boot_anim_done = true;
+    butterfly_status_refresh();
 }
 
 void butterfly_show_studio_unlock(void) {
@@ -624,6 +831,14 @@ static void boot_endpoint_work_handler(struct k_work *work) {
 static int butterfly_init(void) {
     k_work_init_delayable(&butterfly_work, butterfly_work_handler);
     k_work_init_delayable(&boot_endpoint_work, boot_endpoint_work_handler);
+    k_work_init_delayable(&brightness_save_work, brightness_save_work_handler);
+
+    // Default from Kconfig, then override with the value saved by Fn + , / Fn + .
+    brightness_idx = nearest_brightness_idx((uint8_t)CONFIG_BUTTERFLY_BRIGHTNESS);
+#if IS_ENABLED(CONFIG_SETTINGS)
+    settings_register(&butterfly_settings_conf);
+    settings_load_subtree("butterfly");
+#endif
 
     bool wake_from_off = false;
 #if defined(NRF_POWER) || defined(NRFX_RESET_REASON_H)
