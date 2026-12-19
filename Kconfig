@@ -65,7 +65,35 @@ config BUTTERFLY_USB_COLOR_CYAN
 	help
 	  Cyan color for USB mode (R=0, G=brt, B=brt).
 
+config BUTTERFLY_USB_COLOR_RAINBOW
+	bool "Rainbow rotation"
+	help
+	  Continuously rotate the hue of the 4 butterfly wings while in USB mode.
+
 endchoice
+
+if BUTTERFLY_USB_COLOR_RAINBOW
+
+config BUTTERFLY_USB_RAINBOW_PERIOD_MS
+	int "Rainbow full hue cycle duration (milliseconds)"
+	default 6000
+	range 500 60000
+	help
+	  Time for one full 360-degree hue rotation.
+
+config BUTTERFLY_USB_RAINBOW_WING_OFFSET
+	int "Hue offset between adjacent wings (degrees, 0 = all wings same color)"
+	default 90
+	range 0 359
+	help
+	  90 spreads the 4 wings evenly around the color wheel so colors chase around the logo.
+
+config BUTTERFLY_USB_RAINBOW_FRAME_MS
+	int "Rainbow animation frame interval (milliseconds)"
+	default 50
+	range 20 1000
+
+endif # BUTTERFLY_USB_COLOR_RAINBOW
 
 endif # KEYBOARDIO_BUTTERFLY_STATUS
 

@@ -37,8 +37,8 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 #define W_KEY_POSITION 17
 #define A_KEY_POSITION 28
 #define D_KEY_POSITION 30
-#define FN_LAYER_INDEX 3
-#define TRI_LAYER_INDEX 4
+#define FN_LAYER_INDEX 4  // keymap L_FN 과 일치해야 함
+#define TRI_LAYER_INDEX 5 // keymap L_TRI 와 일치해야 함
 
 #define PW_MAX_SPECIALS 32
 

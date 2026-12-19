@@ -29,8 +29,8 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 #define DYN_MACRO_STEP_INTERVAL_MS 16
 #define DYN_MACRO_MOD_INTERVAL_MS 30
 
-#define FN_LAYER_INDEX 3
-#define TRI_LAYER_INDEX 4
+#define FN_LAYER_INDEX 4  // keymap L_FN 과 일치해야 함
+#define TRI_LAYER_INDEX 5 // keymap L_TRI 와 일치해야 함
 
 // Matrix positions on Row 1 (Number row)
 #define MACRO_1_REC_POSITION 8   // Fn + 5 (RC(1,5))

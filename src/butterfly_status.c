@@ -55,8 +55,8 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 
 #define BOOT_ANIM_FRAME_MS 20
 
-#define FN_LAYER_INDEX 3
-#define TRI_LAYER_INDEX 4
+#define FN_LAYER_INDEX 4  // keymap L_FN 과 일치해야 함
+#define TRI_LAYER_INDEX 5 // keymap L_TRI 와 일치해야 함
 #define B_KEY_POSITION 44
 #define P_KEY_POSITION 25
 
@@ -86,6 +86,26 @@ static uint8_t studio_unlock_step = 0;
 static inline struct led_rgb make_rgb(uint8_t r, uint8_t g, uint8_t b) {
     return (struct led_rgb){ .r = r, .g = g, .b = b };
 }
+
+#if defined(CONFIG_BUTTERFLY_USB_COLOR_RAINBOW)
+// Full-saturation hue (0-359) -> RGB, scaled to brightness `val`.
+static struct led_rgb hue_to_rgb(uint16_t hue, uint8_t val) {
+    hue %= 360;
+    uint8_t sector = hue / 60;
+    uint16_t f = ((hue % 60) * 255) / 60; // 0..255 within sector
+    uint8_t up = (uint8_t)(((uint32_t)val * f) / 255);
+    uint8_t down = (uint8_t)(val - up);
+
+    switch (sector) {
+    case 0:  return make_rgb(val, up, 0);
+    case 1:  return make_rgb(down, val, 0);
+    case 2:  return make_rgb(0, val, up);
+    case 3:  return make_rgb(0, down, val);
+    case 4:  return make_rgb(up, 0, val);
+    default: return make_rgb(val, 0, down);
+    }
+}
+#endif
 
 static void update_leds(struct led_rgb *pixels) {
     if (!device_is_ready(strip_dev)) {
@@ -300,7 +320,21 @@ static void butterfly_work_handler(struct k_work *work) {
         bool is_dimmed = (CONFIG_BUTTERFLY_TIMEOUT_MS > 0 && elapsed >= CONFIG_BUTTERFLY_TIMEOUT_MS);
         uint8_t brt = is_dimmed ? (uint8_t)CONFIG_BUTTERFLY_DIM_BRIGHTNESS : (uint8_t)CONFIG_BUTTERFLY_BRIGHTNESS;
 
-#if defined(CONFIG_BUTTERFLY_USB_COLOR_PURPLE)
+#if defined(CONFIG_BUTTERFLY_USB_COLOR_RAINBOW)
+        // Rainbow rotation: hue advances with uptime, each wing offset around the color wheel.
+        uint16_t base_hue = (uint16_t)(((k_uptime_get() % CONFIG_BUTTERFLY_USB_RAINBOW_PERIOD_MS) * 360) /
+                                       CONFIG_BUTTERFLY_USB_RAINBOW_PERIOD_MS);
+        for (size_t i = 0; i < BUTTERFLY_NUM_LEDS; i++) {
+            pixels[i] = (brt > 0)
+                ? hue_to_rgb(base_hue + (uint16_t)(i * CONFIG_BUTTERFLY_USB_RAINBOW_WING_OFFSET), brt)
+                : make_rgb(0, 0, 0);
+        }
+        update_leds(pixels);
+        if (brt > 0) {
+            k_work_reschedule(&butterfly_work, K_MSEC(CONFIG_BUTTERFLY_USB_RAINBOW_FRAME_MS));
+        }
+        return;
+#elif defined(CONFIG_BUTTERFLY_USB_COLOR_PURPLE)
         struct led_rgb usb_color = make_rgb((uint8_t)(((uint16_t)brt * 80) / 100), 0, brt);
 #elif defined(CONFIG_BUTTERFLY_USB_COLOR_CYAN)
         struct led_rgb usb_color = make_rgb(0, brt, brt);
@@ -309,6 +343,7 @@ static void butterfly_work_handler(struct k_work *work) {
         struct led_rgb usb_color = make_rgb(brt, brt, brt);
 #endif
 
+#if !defined(CONFIG_BUTTERFLY_USB_COLOR_RAINBOW)
         for (size_t i = 0; i < BUTTERFLY_NUM_LEDS; i++) {
             pixels[i] = usb_color;
         }
@@ -321,6 +356,7 @@ static void butterfly_work_handler(struct k_work *work) {
             }
         }
         return;
+#endif
 #endif
     }
 

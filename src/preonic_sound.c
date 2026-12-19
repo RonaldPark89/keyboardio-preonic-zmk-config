@@ -38,8 +38,8 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 #define SPEAKER_PWM_CHANNEL 0
 
 // Keymap indices for Fn toggles
-#define FN_LAYER_INDEX 3
-#define TRI_LAYER_INDEX 4
+#define FN_LAYER_INDEX 4  // keymap L_FN 과 일치해야 함
+#define TRI_LAYER_INDEX 5 // keymap L_TRI 와 일치해야 함
 #define S_KEY_POSITION 29
 #define C_KEY_POSITION 42
 
